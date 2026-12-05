@@ -2,6 +2,10 @@
 
 An unofficial Python client for Retro's internal APIs.
 
+## Terminal app example
+
+See the [terminal app guide](examples/terminal/README.md) for setup, Proxyman login capture, friend and photo browsing, liked status, comments, and troubleshooting.
+
 ## Python SDK reference
 
 ## authentication

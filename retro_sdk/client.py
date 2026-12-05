@@ -634,6 +634,15 @@ class Retro:
         db = self._get_firestore_client()
         db.collection("users").document(uid).collection("friends").document(user_id).update({"hasGivenKey": False})
 
+    def get_liked_media_ids(self, owner_id, week_id) -> set[str]:
+        """Return media IDs you have liked for one owner's week."""
+        uid = self.get_current_user_id()
+        db = self._get_firestore_client()
+        query = db.collection("users").document(owner_id).collection("receivedLikes").where(filter=FieldFilter("uid", "==", uid))
+        return {data["targetMediaId"] for doc in query.stream()
+                if (data := doc.to_dict()).get("targetMediaWeekId") == week_id
+                and isinstance(data.get("targetMediaId"), str)}
+
     def like_media(self, owner_id, media_id, week_id) -> None:
         """Likes a media item."""
         media_id = media_id.rsplit(".", 1)[0] if "." in media_id else media_id
