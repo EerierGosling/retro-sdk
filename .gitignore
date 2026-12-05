@@ -8,3 +8,7 @@ test*.txt
 claude.md
 *.json
 *.jpeg
+.retro-login-har
+.retro-session.json
+.retro-session-*
+.venv/
