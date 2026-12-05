@@ -1,6 +1,12 @@
-# retro sdk
+# Retro SDK
 
-a python sdk for the internal retro api + db! available on pypi as [retro-sdk](https://pypi.org/project/retro-sdk/) :)
+An unofficial Python client for Retro's internal APIs.
+
+## Terminal app example
+
+See the [terminal app guide](examples/terminal/README.md) for setup, Proxyman login capture, friend and photo browsing, liked status, comments, and troubleshooting.
+
+## Python SDK reference
 
 ## authentication
 
@@ -21,8 +27,8 @@ a python sdk for the internal retro api + db! available on pypi as [retro-sdk](h
 ## media
 
 - `get_week_media(user_id, week_id)` — get all media items for a user and week
-- `upload_media(image, image_time=None, image_location=None, album_id=None)` — upload a PIL Image as a new post; `image_time` is a unix timestamp for when the photo was taken (determines week and `createdAt`; defaults to now); optionally set `image_location` and `album_id` to associate with a journal
-- `delete_media(week_id, media_id)` — delete one of your own media items
+- `upload_media(image, image_time=None, image_location=None, album_id=None)` — upload a PIL Image as a new post; `image_time` determines the week and `createdAt` (defaults to now). Optionally associate the post with a location or album.
+- `delete_media(week_id, media_id)` — delete one of your own media documents; this method does not remove its separate Storage object
 - `tag_user(media_id, week_id, user_id)` — tag a user in one of your own posts
 - `untag_user(media_id, week_id, user_id)` — remove a tag from one of your own posts
 - `get_media_metadata(user_id, week, filename)` — get Firebase Storage metadata for a media file
@@ -34,9 +40,9 @@ a python sdk for the internal retro api + db! available on pypi as [retro-sdk](h
 ## comments & likes
 
 - `get_media_comments(owner_id, media_id)` — get all comments on a media item
-- `post_comment(owner_id, media_id, week_id, text)` — post a comment on a media item
-- `like_media(owner_id, media_id, week_id)` — like a media item
-- `unlike_media(owner_id, media_id)` — remove a like
+- `post_comment(owner_id, media_id, week_id, text)` — validate the target, write a comment, read it back, and return its ID; app visibility remains unverified
+- `like_media(owner_id, media_id, week_id)` — create your like without overwriting an existing record, then verify stored fields
+- `unlike_media(owner_id, media_id)` — delete your own like record; does not read the absent record back
 
 ## friends
 
@@ -82,7 +88,7 @@ a python sdk for the internal retro api + db! available on pypi as [retro-sdk](h
 
 ## profile weeks
 
-- `profile_weeks(user_id, verbose=False)` — get the list of weeks a user has posted (requires friendship or key)
+- `profile_weeks(user_id, verbose=False)` — lists a friend's weeks only if they gave you their key. You can still request accessible weeks from other friends with `get_week_media(user_id, week_id)`, using `[Year]_[Week #]` as `week_id` (for example, `2026_49`, with a two-digit week number).
 - `profile_weeks_v2(user_id, verbose=False)` — same as above, also returns `isNew`
 
 ## utilities

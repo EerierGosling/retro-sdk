@@ -10,7 +10,7 @@ from PIL import Image
 from google.oauth2.credentials import Credentials
 from google.cloud import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
-from google.api_core.exceptions import PermissionDenied
+from google.api_core.exceptions import AlreadyExists, PermissionDenied
 
 class Retro:
     """A client for interacting with the Retro API."""
@@ -45,7 +45,7 @@ class Retro:
             return None
         payload = self.auth_token.split(".")[1]
         payload += "=" * (4 - len(payload) % 4)
-        claims = json.loads(base64.b64decode(payload))
+        claims = json.loads(base64.urlsafe_b64decode(payload))
         if claims["exp"] < time.time():
             self._refresh_auth_token()
         return self.auth_token
@@ -71,7 +71,7 @@ class Retro:
             raise
         r_json = r.json()
         self.refresh_token = r_json["refreshToken"]
-        print(r_json)
+        self.auth_token = r_json["idToken"]
         if not verbose:
             return
         return r_json
@@ -582,25 +582,16 @@ class Retro:
         uid = self.get_current_user_id()
         db = self._get_firestore_client()
 
-        media_url = None
-        media_created_at = None
-
-        if week_id and not media_url:
-            try:
-                probe = db.collection("users").document(owner_id).collection("media").document(week_id).collection("items").document(media_id).get()
-                if probe.exists:
-                    d = probe.to_dict()
-                    media_url = d.get("fullSizeURL")
-                    media_created_at = d.get("createdAt")
-                else:
-                    print(f"Warning: media doc not found at users/{owner_id}/media/{week_id}/items/{media_id}")
-            except Exception as e:
-                print(f"Warning: media doc probe failed: {e}")
-
-        if not week_id:
-            print("Warning: could not determine week_id — comment will not appear in app")
+        if not week_id or not text.strip():
+            raise ValueError("A week ID and nonempty comment are required.")
+        probe = db.collection("users").document(owner_id).collection("media").document(week_id).collection("items").document(media_id).get()
+        if not probe.exists:
+            raise ValueError("Target post was not found. No comment was written.")
+        target = probe.to_dict()
+        media_url = target.get("fullSizeURL")
+        media_created_at = target.get("createdAt")
         if not media_url:
-            print("Warning: could not determine targetMediaURL — comment may not appear in app")
+            raise ValueError("Target post has no photo URL. No comment was written.")
 
         comment_id = str(uuid.uuid4()).upper()
         doc = {
@@ -616,7 +607,13 @@ class Retro:
             doc["targetMediaURL"] = media_url
         if media_created_at:
             doc["targetMediaCreatedAt"] = media_created_at
-        db.collection("users").document(owner_id).collection("receivedComments").document(comment_id).set(doc)
+        comment_ref = db.collection("users").document(owner_id).collection("receivedComments").document(comment_id)
+        comment_ref.set(doc)
+        saved = comment_ref.get()
+        saved_data = saved.to_dict() if saved.exists else {}
+        if any(saved_data.get(key) != doc[key] for key in
+               ("uid", "text", "targetMediaId", "targetMediaWeekId")):
+            raise RuntimeError("Comment write returned, but read-back could not confirm it. Check Retro before retrying.")
         return comment_id
 
     def delete_media(self, week_id, media_id) -> None:
@@ -637,16 +634,28 @@ class Retro:
         db = self._get_firestore_client()
         db.collection("users").document(uid).collection("friends").document(user_id).update({"hasGivenKey": False})
 
+    def get_liked_media_ids(self, owner_id, week_id) -> set[str]:
+        """Return media IDs you have liked for one owner's week."""
+        uid = self.get_current_user_id()
+        db = self._get_firestore_client()
+        query = db.collection("users").document(owner_id).collection("receivedLikes").where(filter=FieldFilter("uid", "==", uid))
+        return {data["targetMediaId"] for doc in query.stream()
+                if (data := doc.to_dict()).get("targetMediaWeekId") == week_id
+                and isinstance(data.get("targetMediaId"), str)}
+
     def like_media(self, owner_id, media_id, week_id) -> None:
         """Likes a media item."""
         media_id = media_id.rsplit(".", 1)[0] if "." in media_id else media_id
         uid = self.get_current_user_id()
         db = self._get_firestore_client()
 
-        
-        probe = db.collection("users").document(owner_id).collection("media").document(week_id).collection("items").document(media_id).get()
-        if probe.exists:
-            media_url = probe.to_dict().get("fullSizeURL")
+        try:
+            probe = db.collection("users").document(owner_id).collection("media").document(week_id).collection("items").document(media_id).get()
+        except PermissionDenied:
+            raise RuntimeError("Retro denied reading the target post. No like was written.") from None
+        if not probe.exists:
+            raise ValueError("Target post was not found. No like was written.")
+        media_url = probe.to_dict().get("fullSizeURL")
 
         doc = {
             "uid": uid,
@@ -657,14 +666,32 @@ class Retro:
         }
         if media_url:
             doc["targetMediaURL"] = media_url
-        db.collection("users").document(owner_id).collection("receivedLikes").document(f"{media_id}_{uid}").set(doc)
+        like_ref = db.collection("users").document(owner_id).collection("receivedLikes").document(f"{media_id}_{uid}")
+        expected = ("uid", "targetMediaId", "targetMediaWeekId", "targetMediaCreatorId")
+        try:
+            # An absent like may not be readable under the service's rules.
+            # Create only: never overwrite an existing like or reset its timestamp.
+            like_ref.create(doc)
+        except AlreadyExists:
+            pass
+        except PermissionDenied:
+            raise RuntimeError("Retro rejected creating the like (PermissionDenied). No new like was saved.") from None
+        try:
+            saved = like_ref.get()
+        except PermissionDenied:
+            raise RuntimeError("The like was created or already exists, but Retro denied verification. Check the app before retrying.") from None
+        if not saved.exists or any(saved.to_dict().get(key) != doc[key] for key in expected):
+            raise RuntimeError("Like write returned, but read-back could not confirm it.")
 
     def unlike_media(self, owner_id, media_id) -> None:
         """Removes a like from a media item."""
         media_id = media_id.rsplit(".", 1)[0] if "." in media_id else media_id
         uid = self.get_current_user_id()
         db = self._get_firestore_client()
-        db.collection("users").document(owner_id).collection("receivedLikes").document(f"{media_id}_{uid}").delete()
+        try:
+            db.collection("users").document(owner_id).collection("receivedLikes").document(f"{media_id}_{uid}").delete()
+        except PermissionDenied:
+            raise RuntimeError("Retro rejected removing the like (PermissionDenied).") from None
 
     def get_album(self, album_id) -> dict | None:
         """
@@ -1045,7 +1072,8 @@ class Retro:
         """
         uid = self.get_current_user_id()
 
-        image_time_datetime = datetime.fromtimestamp(image_time) if image_time else datetime.now()
+        image_time = time.time() if image_time is None else image_time
+        image_time_datetime = datetime.fromtimestamp(image_time)
         iso = image_time_datetime.isocalendar()
         week_id = f"{iso[0]}_{iso[1]:02d}"
 
@@ -1078,7 +1106,7 @@ class Retro:
             "uploadedAt": now_ts,
             "createdAt": image_time,
             "isKeyholdersOnly": False,
-            "uploadedInCurrentWeek": True,
+            "uploadedInCurrentWeek": datetime.now().isocalendar()[:2] == iso[:2],
             "localAssetIdentifier": "",
             "videoDurationSeconds": 0.0,
         }
@@ -1089,7 +1117,12 @@ class Retro:
             doc["locationName"] = image_location
 
         db = self._get_firestore_client()
-        db.collection("users").document(uid).collection("media").document(week_id).collection("items").document(media_id).set(doc)
+        post_ref = db.collection("users").document(uid).collection("media").document(week_id).collection("items").document(media_id)
+        post_ref.create(doc)
+        saved = post_ref.get()
+        if not saved.exists or any(saved.to_dict().get(key) != doc[key] for key in
+                                   ("creatorId", "cloudId", "fullSizeURL", "createdAt")):
+            raise RuntimeError("Image uploaded, but post read-back could not confirm it. Check Retro before retrying.")
 
         return {"id": media_id, **doc}
 
